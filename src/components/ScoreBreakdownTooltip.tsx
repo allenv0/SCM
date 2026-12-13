@@ -27,7 +27,7 @@ export default function ScoreBreakdownTooltip({
 		: "border-l-zinc-500";
 
 	return (
-		<div className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 -translate-x-1/2 opacity-0 transition-opacity duration-150 group-hover/tooltip:opacity-100">
+		<div className="pointer-events-none absolute left-0 top-full z-50 mt-1.5 opacity-0 transition-opacity duration-150 group-hover/tooltip:opacity-100 group-focus-within/tooltip:opacity-100">
 			<div
 				className={`w-max min-w-24 rounded-lg border border-l-[3px] border-white/10 ${accent} bg-black/85 px-2.5 py-1.5 text-[9px] leading-snug shadow-lg backdrop-blur-md`}
 			>

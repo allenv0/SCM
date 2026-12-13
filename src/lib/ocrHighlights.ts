@@ -85,3 +85,85 @@ export function matchingOcrWordBoxes(
 		return tokens.some((token) => tokensInWord.includes(token));
 	});
 }
+
+export interface CoverOcrProjection {
+	/** CSS object-position value so the primary OCR hit stays inside the crop. */
+	objectPosition: string;
+	/** Word boxes mapped from normalized image coords to normalized cover-box coords. */
+	boxes: OcrWordBox[];
+}
+
+function clamp01(n: number): number {
+	return Math.max(0, Math.min(1, n));
+}
+
+function clampRange(n: number, min: number, max: number): number {
+	return Math.max(min, Math.min(max, n));
+}
+
+/**
+ * Projects normalized [0..1] image-space OCR word boxes into a centered/panned
+ * CSS `object-cover` container of aspect ratio `containerAspect` (4:3 on grid
+ * cards). When the image is wider or taller than the container, `object-cover`
+ * crops the overflow axes; panning `objectPosition` toward the primary matched
+ * word keeps the highlighted text visible inside the tile, and the returned
+ * coordinates align the amber frames pixel-accurately with the rendered crop.
+ */
+export function projectOcrBoxesForCover(
+	words: OcrWordBox[],
+	naturalAspect: number | null | undefined,
+	containerAspect = 4 / 3,
+): CoverOcrProjection {
+	if (words.length === 0) {
+		return { objectPosition: "50% 50%", boxes: [] };
+	}
+	if (
+		naturalAspect == null ||
+		!Number.isFinite(naturalAspect) ||
+		naturalAspect <= 0 ||
+		!Number.isFinite(containerAspect) ||
+		containerAspect <= 0 ||
+		Math.abs(naturalAspect - containerAspect) <= 0.005
+	) {
+		return { objectPosition: "50% 50%", boxes: words };
+	}
+
+	const primary = words[0]!;
+	if (naturalAspect > containerAspect) {
+		// Wide image: height fills container, horizontal overflow is cropped.
+		const visibleW = containerAspect / naturalAspect;
+		const slackX = 1 - visibleW;
+		const focusX = clamp01(primary.x + primary.w / 2);
+		const cropLeft = clampRange(focusX - visibleW / 2, 0, slackX);
+		const posX = slackX > 0 ? (cropLeft / slackX) * 100 : 50;
+		const boxes = words
+			.map((word) => ({
+				...word,
+				x: (word.x - cropLeft) / visibleW,
+				w: word.w / visibleW,
+			}))
+			.filter((word) => word.x + word.w > 0 && word.x < 1);
+		return {
+			objectPosition: `${posX.toFixed(2)}% 50%`,
+			boxes,
+		};
+	}
+
+	// Tall image: width fills container, vertical overflow is cropped.
+	const visibleH = naturalAspect / containerAspect;
+	const slackY = 1 - visibleH;
+	const focusY = clamp01(primary.y + primary.h / 2);
+	const cropTop = clampRange(focusY - visibleH / 2, 0, slackY);
+	const posY = slackY > 0 ? (cropTop / slackY) * 100 : 50;
+	const boxes = words
+		.map((word) => ({
+			...word,
+			y: (word.y - cropTop) / visibleH,
+			h: word.h / visibleH,
+		}))
+		.filter((word) => word.y + word.h > 0 && word.y < 1);
+	return {
+		objectPosition: `50% ${posY.toFixed(2)}%`,
+		boxes,
+	};
+}

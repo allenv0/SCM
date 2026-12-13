@@ -384,7 +384,7 @@ export default function App() {
 					<div className="flex h-16 w-16 items-center justify-center rounded-full border border-slate-500/45 bg-gradient-to-b from-[#eef3f9] to-[#c3cdda] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_3px_8px_rgba(15,23,42,0.18)] dark:border-slate-500/45 dark:from-[#252d38] dark:to-[#151b24] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_3px_8px_rgba(0,0,0,0.5)]">
 						<IconPhotoPlus
 							size={28}
-							className="text-zinc-300"
+							className="text-zinc-600 dark:text-zinc-300"
 							aria-hidden="true"
 						/>
 					</div>
@@ -447,74 +447,94 @@ export default function App() {
 				/>
 			)}
 
-			{/* AI import progress: “projector” card — spinning phosphor film
-			    reel, phase + filename in phosphor mono, frame-cell film-gate
-			    progress, film-counter numerals. */}
-			{importProgress && (
-				<div
-					role="status"
-					aria-live="polite"
-					className="animate-slide-up fixed inset-x-0 bottom-6 z-[70] mx-auto w-[min(92vw,26rem)]"
-				>
-					<div className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-b from-[#0b1812]/95 via-[#08120c]/95 to-[#040a06]/95 px-4 py-3.5 shadow-[inset_0_0_22px_rgba(84,255,138,0.07),inset_0_1px_0_rgba(255,255,255,0.08),0_12px_32px_rgba(0,0,0,0.6)]">
-						{/* Plastic grain over the projector body */}
-						<div className="plastic-grain pointer-events-none absolute inset-0" />
-						{/* Perforated film edge along the top */}
-						<div className="sprocket-band pointer-events-none absolute inset-x-3 top-1.5" />
+			{/* Bottom-docked status stack: keeps result toasts and the AI import
+			    projector card from overlapping when both are active at once. */}
+			{(toast || importProgress) && (
+				<div className="pointer-events-none fixed inset-x-0 bottom-6 z-[70] flex flex-col items-center gap-2.5 px-4">
+					{toast && (
+						<div
+							role="status"
+							aria-live="polite"
+							title={toast.message}
+							className={`pointer-events-auto max-w-[min(92vw,28rem)] truncate rounded-full border px-5 py-2.5 text-sm shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_4px_12px_rgba(15,23,42,0.35)] backdrop-blur ${TOAST_TONE[toast.tone]}`}
+						>
+							{toast.message}
+						</div>
+					)}
 
-						<div className="relative flex items-center gap-3">
-							{/* Spinning phosphor reel — the machine at work */}
-							<div
-								className="film-reel film-reel--sm film-reel--phosphor film-reel--spin-fast film-reel--static shrink-0"
-								aria-hidden="true"
-							>
-								<div className="film-reel-ring">
-									<span className="film-reel-rim" />
-									<span className="film-reel-well" />
-									<span className="film-reel-spokes" />
-									<span className="film-reel-sprockets" />
-									<span className="film-reel-hub">
-										<span className="film-reel-hub-cap" />
+					{/* AI import progress: “projector” card — spinning phosphor film
+					    reel, phase + filename in phosphor mono, frame-cell film-gate
+					    progress, film-counter numerals. */}
+					{importProgress && (
+						<div
+							role="status"
+							aria-live="polite"
+							className="pointer-events-auto animate-slide-up w-[min(92vw,26rem)]"
+						>
+							<div className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-b from-[#0b1812]/95 via-[#08120c]/95 to-[#040a06]/95 px-4 py-3.5 shadow-[inset_0_0_22px_rgba(84,255,138,0.07),inset_0_1px_0_rgba(255,255,255,0.08),0_12px_32px_rgba(0,0,0,0.6)]">
+								{/* Plastic grain over the projector body */}
+								<div className="plastic-grain pointer-events-none absolute inset-0" />
+								{/* Perforated film edge along the top */}
+								<div className="sprocket-band pointer-events-none absolute inset-x-3 top-1.5" />
+
+								<div className="relative flex items-center gap-3">
+									{/* Spinning phosphor reel — the machine at work */}
+									<div
+										className="film-reel film-reel--sm film-reel--phosphor film-reel--spin-fast film-reel--static shrink-0"
+										aria-hidden="true"
+									>
+										<div className="film-reel-ring">
+											<span className="film-reel-rim" />
+											<span className="film-reel-well" />
+											<span className="film-reel-spokes" />
+											<span className="film-reel-sprockets" />
+											<span className="film-reel-hub">
+												<span className="film-reel-hub-cap" />
+											</span>
+										</div>
+									</div>
+
+									<div className="min-w-0 flex-1">
+										<p className="phosphor-text text-[10px] font-semibold uppercase tracking-[0.16em]">
+											{PHASE_LABELS[importProgress.phase]}
+										</p>
+										<p className="phosphor-dim truncate text-sm">
+											{importProgress.filename
+												? shortName(importProgress.filename)
+												: "…"}
+										</p>
+									</div>
+									<span className="phosphor-text shrink-0 font-mono text-sm tabular-nums">
+										{importProgress.total > 0
+											? `${Math.min(importProgress.done + 1, importProgress.total)}/${importProgress.total}`
+											: ""}
 									</span>
 								</div>
-							</div>
 
-							<div className="min-w-0 flex-1">
-								<p className="phosphor-text text-[10px] font-semibold uppercase tracking-[0.16em]">
-									{PHASE_LABELS[importProgress.phase]}
-								</p>
-								<p className="phosphor-dim truncate text-sm">
-									{importProgress.filename
-										? shortName(importProgress.filename)
-										: "…"}
-								</p>
+								{importProgress.total > 0 && (
+									<div className="relative mt-3 flex items-center gap-2.5">
+										<FilmGate
+											pct={
+												((importProgress.done + 1) / importProgress.total) * 100
+											}
+											cells={28}
+											className="h-2 flex-1"
+										/>
+										<span className="phosphor-dim shrink-0 font-mono text-[11px] tabular-nums">
+											{Math.min(
+												100,
+												Math.round(
+													((importProgress.done + 1) / importProgress.total) *
+														100,
+												),
+											)}
+											%
+										</span>
+									</div>
+								)}
 							</div>
-							<span className="phosphor-text shrink-0 font-mono text-sm tabular-nums">
-								{importProgress.total > 0
-									? `${Math.min(importProgress.done + 1, importProgress.total)}/${importProgress.total}`
-									: ""}
-							</span>
 						</div>
-
-						{importProgress.total > 0 && (
-							<div className="relative mt-3 flex items-center gap-2.5">
-								<FilmGate
-									pct={((importProgress.done + 1) / importProgress.total) * 100}
-									cells={28}
-									className="h-2 flex-1"
-								/>
-								<span className="phosphor-dim shrink-0 font-mono text-[11px] tabular-nums">
-									{Math.min(
-										100,
-										Math.round(
-											((importProgress.done + 1) / importProgress.total) * 100,
-										),
-									)}
-									%
-								</span>
-							</div>
-						)}
-					</div>
+					)}
 				</div>
 			)}
 
@@ -533,18 +553,6 @@ export default function App() {
 					})
 				}
 			/>
-
-			{/* Result toast (amber when a batch partially failed) */}
-			{toast && (
-				<div
-					role="status"
-					aria-live="polite"
-					title={toast.message}
-					className={`fixed bottom-6 left-1/2 z-[70] -translate-x-1/2 max-w-[min(92vw,28rem)] truncate rounded-full border px-5 py-2.5 text-sm shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_4px_12px_rgba(15,23,42,0.35)] backdrop-blur ${TOAST_TONE[toast.tone]}`}
-				>
-					{toast.message}
-				</div>
-			)}
 
 			{/* First-run CRT onboarding (new users only) */}
 			{showOnboarding && (

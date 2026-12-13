@@ -36,10 +36,14 @@ export default function OcrHighlightBoxes({
 				const flipBelow = word.y < FLIP_THRESHOLD;
 				// Expand the box outward by BOX_PAD and enforce a minimum
 				// height so even tiny OCR fragments get a visible frame.
-				const x = Math.max(0, word.x - BOX_PAD);
-				const y = Math.max(0, word.y - BOX_PAD);
-				const w = Math.min(1 - x, word.w + BOX_PAD * 2);
-				const h = Math.max(MIN_H, Math.min(1 - y, word.h + BOX_PAD * 2));
+				const left = Math.max(0, word.x - BOX_PAD);
+				const top = Math.max(0, word.y - BOX_PAD);
+				const right = Math.min(1, word.x + word.w + BOX_PAD);
+				const bottom = Math.min(1, word.y + word.h + BOX_PAD);
+				const x = left;
+				const y = top;
+				const w = Math.max(0, right - left);
+				const h = Math.min(1 - top, Math.max(MIN_H, bottom - top));
 				return (
 					<span
 						key={`${word.text}-${word.x}-${word.y}-${index}`}

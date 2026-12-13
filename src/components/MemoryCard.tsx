@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
 	IconChevronDown,
 	IconChevronUp,
@@ -21,6 +21,7 @@ import {
 import type { SceneMatch } from "@/lib/memoryRank";
 import type { ScoreBreakdown } from "@/lib/memoryRank";
 import type { OcrWordBox } from "@/lib/ocrHighlights";
+import { projectOcrBoxesForCover } from "@/lib/ocrHighlights";
 import {
 	MATCH_TONES,
 	MATCH_TONE_FALLBACK,
@@ -251,6 +252,8 @@ export default function MemoryCard({
 }: MemoryCardProps) {
 	const [isLoaded, setIsLoaded] = useState(false);
 	const [failed, setFailed] = useState(false);
+	const [naturalAspect, setNaturalAspect] = useState<number | null>(null);
+	const imgRef = useRef<HTMLImageElement>(null);
 	// Scene-poster swap falls back to the default poster on a missing file.
 	const [useScenePoster, setUseScenePoster] = useState(true);
 	const video = isVideoFile(image);
@@ -265,6 +268,22 @@ export default function MemoryCard({
 			? sceneSrc
 			: posterFor(image)
 		: thumbFor(image);
+
+	useLayoutEffect(() => {
+		const el = imgRef.current;
+		if (el && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0) {
+			setNaturalAspect(el.naturalWidth / el.naturalHeight);
+		} else {
+			setNaturalAspect(null);
+		}
+	}, [src]);
+
+	const coverHighlight = projectOcrBoxesForCover(
+		video ? [] : highlightedWords,
+		naturalAspect,
+	);
+	const hasBottomOverlay =
+		Boolean(bestScene) || (showEmailOverlay && emailAddresses.length > 0);
 
 	// Keyboard activation: parent handlers check e.button / e.ctrlKey, so
 	// synthesize a plain left-click (button 0) for Enter/Space.
@@ -322,44 +341,56 @@ export default function MemoryCard({
 						Photo missing
 					</div>
 				) : (
-					<img
-						src={src}
-						alt={`Memory: ${image.split(".")[0]}`}
-						width={800}
-						height={600}
-						loading={priority ? "eager" : "lazy"}
-						decoding={priority ? "sync" : "async"}
-						className="aspect-[4/3] h-auto w-full object-cover transition-transform duration-300 group-hover:scale-105"
-						onLoad={() => {
-							setIsLoaded(true);
-							onLoaded?.(image);
-						}}
-						onError={() => {
-							if (video && sceneSrc && useScenePoster) {
-								// Scene poster missing — degrade to the default poster
-								// before declaring the tile broken.
-								setUseScenePoster(false);
-								setIsLoaded(true);
-							} else {
-								setFailed(true);
-								setIsLoaded(true);
+					<div className="relative aspect-[4/3] w-full transition-transform duration-300 group-hover:scale-105">
+						<img
+							ref={imgRef}
+							src={src}
+							alt={`Memory: ${image.split(".")[0]}`}
+							width={800}
+							height={600}
+							loading={priority ? "eager" : "lazy"}
+							decoding={priority ? "sync" : "async"}
+							style={
+								coverHighlight.boxes.length > 0
+									? { objectPosition: coverHighlight.objectPosition }
+									: undefined
 							}
-							onLoaded?.(image);
-						}}
-					/>
-				)}
+							className="h-full w-full object-cover"
+							onLoad={(e) => {
+								const { naturalWidth, naturalHeight } = e.currentTarget;
+								if (naturalWidth > 0 && naturalHeight > 0) {
+									setNaturalAspect(naturalWidth / naturalHeight);
+								}
+								setIsLoaded(true);
+								onLoaded?.(image);
+							}}
+							onError={() => {
+								if (video && sceneSrc && useScenePoster) {
+									// Scene poster missing — degrade to the default poster
+									// before declaring the tile broken.
+									setUseScenePoster(false);
+									setIsLoaded(true);
+								} else {
+									setFailed(true);
+									setIsLoaded(true);
+								}
+								onLoaded?.(image);
+							}}
+						/>
 
-				{/* Query hit boxes sit over the exact OCR words rather than the
-			    whole photo. This makes a text search for "AI" immediately
-			    explain why a screenshot or poster was returned. */}
-				{!video && <OcrHighlightBoxes words={highlightedWords} />}
+						{/* Query hit boxes sit over the exact OCR words rather than the
+					    whole photo. Projected into the 4:3 cover viewport so boxes
+					    stay aligned on non-4:3 screenshots and scale with hover. */}
+						{!video && <OcrHighlightBoxes words={coverHighlight.boxes} />}
+					</div>
+				)}
 
 				{/* "Why it matched" badge — one line explaining the dominant
 				    signal, tinted toward that signal's hue. Wraps in a tooltip
 				    group so hovering reveals the full score breakdown without
 				    any React state. */}
 				{matchReason && (
-					<div className="group/tooltip pointer-events-none absolute top-3 left-3 z-10">
+					<div className="group/tooltip absolute top-3 left-3 z-30">
 						<div
 							className={`flex items-center gap-1 rounded-full border px-1.5 py-[2px] shadow-[0_1px_3px_rgba(0,0,0,0.4)] backdrop-blur-md ${tone.pill}`}
 						>
@@ -445,10 +476,14 @@ export default function MemoryCard({
 			)}
 
 			{/* Subtle overlay on hover */}
-			<div className="absolute inset-0 rounded-2xl bg-gradient-to-t from-black/20 to-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100 dark:from-black/40 sm:rounded-[1.2rem]" />
+			<div className="pointer-events-none absolute inset-0 rounded-2xl bg-gradient-to-t from-black/20 to-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100 dark:from-black/40 sm:rounded-[1.2rem]" />
 
-			{/* Click hint */}
-			<div className="absolute bottom-3 right-3 flex h-8 w-8 items-center justify-center rounded-full bg-white/80 opacity-0 shadow-lg backdrop-blur-sm transition-all duration-300 group-hover:opacity-100 dark:bg-black/80">
+			{/* Click hint — flips to top-right when a bottom badge or EmailOverlay is present */}
+			<div
+				className={`pointer-events-none absolute z-10 flex h-8 w-8 items-center justify-center rounded-full bg-white/80 opacity-0 shadow-lg backdrop-blur-sm transition-all duration-300 group-hover:opacity-100 dark:bg-black/80 ${
+					hasBottomOverlay ? "right-3 top-3" : "bottom-3 right-3"
+				}`}
+			>
 				<svg
 					xmlns="http://www.w3.org/2000/svg"
 					width={16}
