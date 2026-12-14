@@ -1535,7 +1535,28 @@ async function runDeepTest(ctx) {
 				await sleep(400);
 				const tile = (stem) => [...document.querySelectorAll('img[alt]')]
 					.find((i) => (i.getAttribute('alt') || '') === 'Memory: ' + stem)?.closest('.group');
-				const delViaMenu = async (stem) => {
+				// The tile menu dismisses on ANY window scroll (native-menu
+				// behavior, MasonryGrid), and the sweep above scrolls — its
+				// trailing scroll events (plus sentinel page appends at the
+				// bottom) can land right after the dispatch and instantly
+				// close a just-opened menu. Wait for scrollY to hold still,
+				// then dispatch on the <img> like a real right-click and
+				// retry the dispatch if a late scroll still eats the menu.
+				const waitScrollSettled = async () => {
+					let lastY = window.scrollY;
+					let quiet = 0;
+					const t0 = Date.now();
+					while (Date.now() - t0 < 5000) {
+						await sleep(150);
+						if (window.scrollY === lastY) {
+							if (++quiet >= 3) return;
+						} else {
+							quiet = 0;
+							lastY = window.scrollY;
+						}
+					}
+				};
+				const delViaMenu = async (stem, filename) => {
 					let card;
 					const t0 = Date.now();
 					while (Date.now() - t0 < 15000) {
@@ -1553,29 +1574,40 @@ async function runDeepTest(ctx) {
 						await sleep(250);
 					}
 					if (!card) return 'tile missing: ' + stem;
-					card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 300, button: 2 }));
-					const t1 = Date.now();
+					await waitScrollSettled();
 					let menu;
-					while (Date.now() - t1 < 5000) {
-						menu = document.querySelector('[role="menu"]');
-						if (menu) break;
-						await sleep(100);
+					for (let attempt = 0; attempt < 6 && !menu; attempt++) {
+						const target = card.querySelector('img') || card;
+						target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 300, button: 2 }));
+						const t1 = Date.now();
+						while (Date.now() - t1 < 800) {
+							menu = document.querySelector('[role="menu"]');
+							if (menu) break;
+							await sleep(100);
+						}
+						if (!menu) await waitScrollSettled();
 					}
 					if (!menu) return 'menu did not open for ' + stem;
 					const del = [...menu.querySelectorAll('[role="menuitem"]')].find((m) =>
 						(m.textContent || '').includes('Delete'));
 					if (!del) return 'delete item missing for ' + stem;
 					del.click();
+					// Confirm against the served index, not just tile absence:
+					// virtualization can unmount a tile that was never deleted.
 					const t2 = Date.now();
 					while (Date.now() - t2 < 15000) {
-						if (!tile(stem)) return null;
+						const images = await fetch('/memories-index.json')
+							.then((r) => r.json())
+							.then((j) => j.images || [])
+							.catch(() => null);
+						if (images && !images.includes(filename) && !tile(stem)) return null;
 						await sleep(250);
 					}
-					return 'tile still present after delete: ' + stem;
+					return 'delete did not land for ' + stem;
 				};
-				const a = await delViaMenu('deep-purple');
+				const a = await delViaMenu('deep-purple', 'deep-purple.jpg');
 				if (a) return { error: a };
-				const b = await delViaMenu('unplayable');
+				const b = await delViaMenu('unplayable', 'unplayable.mkv');
 				if (b) return { error: b };
 				return { ok: true };
 			})()
