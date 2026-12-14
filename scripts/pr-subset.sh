@@ -14,6 +14,11 @@
 # Each suite gets its own scratch MEMORIES_DATA_DIR with the model cache and
 # OCR traineddata symlinked in (same convention as smoke-all.sh). A cold
 # model cache downloads once; the CI cache below makes later runs warm.
+# Fresh libraries are pinned to CLIP via ELECTRON_SMOKE_MODEL_ID (same
+# fixture pin as smoke-all.sh — the shipped Gemma default is covered by
+# the battery's indexer smoke + gemma-slice, not needed on every PR), and
+# each suite runs under a watchdog (SCM_SMOKE_SUITE_TIMEOUT_S, default
+# 900s, 0 disables) so one hang fails fast instead of eating the 40m job.
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -23,6 +28,9 @@ MODELS="$HOME/Library/Application Support/scm/models"
 OCR_DATA="$HOME/Library/Application Support/scm/ocr-data"
 LOG=/tmp/scm-pr-subset.log
 : >"$LOG"
+
+SMOKE_PIN_MODEL="${SCM_SMOKE_PIN_MODEL:-clip-vit-l14-336}"
+SUITE_TIMEOUT_S="${SCM_SMOKE_SUITE_TIMEOUT_S:-900}"
 
 FAILED=0
 step() { echo ""; echo "=== $1 ===" | tee -a "$LOG"; }
@@ -41,12 +49,44 @@ setup_tmp() {
 	echo "$tmp"
 }
 
+# Watchdog (same as smoke-all.sh): own process group, TERM then KILL on
+# timeout, exit 124; child's exit code otherwise. perl because macOS has
+# no timeout(1) guarantee.
+with_timeout() {
+	local secs="$1"
+	shift
+	if [ "$secs" = "0" ]; then
+		"$@"
+		return $?
+	fi
+	perl -e '
+		my ($secs, @cmd) = @ARGV;
+		my $pid = fork();
+		if (!defined $pid) { exit 127; }
+		if ($pid == 0) { setpgrp(0, 0); exec { $cmd[0] } @cmd; exit 127; }
+		local $SIG{ALRM} = sub { kill("TERM", -$pid); sleep 2; kill("KILL", -$pid); exit 124; };
+		alarm $secs;
+		waitpid($pid, 0);
+		my $st = $?;
+		exit(($st & 127) ? 128 + ($st & 127) : ($st >> 8));
+	' -- "$secs" "$@"
+}
+
 # One Electron launch: MEMORIES_DATA_DIR + whatever env flags are passed.
 # (Same bash-3.2 env-word workaround as smoke-all.sh.)
 electron_run() {
 	local tmp="$1"
 	shift
-	env MEMORIES_DATA_DIR="$tmp" "$@" "$ROOT/node_modules/.bin/electron" . >>"$LOG" 2>&1
+	# Fixture model pin (see header): default to $SMOKE_PIN_MODEL unless the
+	# caller pins its own via ELECTRON_SMOKE_MODEL_ID=... in "$@".
+	local pin="$SMOKE_PIN_MODEL"
+	local kv
+	for kv in "$@"; do
+		case "$kv" in
+		ELECTRON_SMOKE_MODEL_ID=*) pin="${kv#ELECTRON_SMOKE_MODEL_ID=}" ;;
+		esac
+	done
+	with_timeout "$SUITE_TIMEOUT_S" env MEMORIES_DATA_DIR="$tmp" ELECTRON_SMOKE_MODEL_ID="$pin" "$@" "$ROOT/node_modules/.bin/electron" . >>"$LOG" 2>&1
 	local ok=$?
 	tail -6 "$LOG"
 	return $ok
@@ -76,13 +116,13 @@ electron_run "$TMP_REVEAL" ELECTRON_SMOKE_REVEAL=verify REVEAL_TEST_DIR="$REVEAL
 # dist-main/ entry, preload emission, copied assets, and require(esm)
 # inside the asar all resolve.
 step "package: electron-builder --dir (unsigned)"
-CSC_IDENTITY_AUTO_DISCOVERY=false bunx electron-builder --mac --dir >>"$LOG" 2>&1 || { tail -30 "$LOG"; FAILED=1; }
+with_timeout "$SUITE_TIMEOUT_S" env CSC_IDENTITY_AUTO_DISCOVERY=false bunx electron-builder --mac --dir >>"$LOG" 2>&1 || { tail -30 "$LOG"; FAILED=1; }
 
 step "packaged: boot smoke from the asar (dist-main entry)"
 TMP_PKG="$(setup_tmp scm-pr-pkg)"
 APP_BIN="$(ls -d "$ROOT"/dist-app/mac*/SCM.app/Contents/MacOS/SCM 2>/dev/null | head -1)"
 if [ -n "$APP_BIN" ]; then
-	env MEMORIES_DATA_DIR="$TMP_PKG" ELECTRON_SMOKE=1 "$APP_BIN" >>"$LOG" 2>&1
+	with_timeout "$SUITE_TIMEOUT_S" env MEMORIES_DATA_DIR="$TMP_PKG" ELECTRON_SMOKE_MODEL_ID="$SMOKE_PIN_MODEL" ELECTRON_SMOKE=1 "$APP_BIN" >>"$LOG" 2>&1
 	ok=$?
 	tail -6 "$LOG"
 	[ "$ok" -eq 0 ] || { tail -25 "$LOG"; FAILED=1; }

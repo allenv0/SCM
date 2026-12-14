@@ -173,5 +173,49 @@ test("library-store: persistence, paths and caches", async () => {
 		assert.deepEqual(tmps, [], "no tmp litter after drained saves");
 	}
 
+	// ELECTRON_SMOKE_MODEL_ID pin (smoke battery fixtures): a fresh library
+	// seeds the pinned model instead of the shipped default, only with
+	// MEMORIES_DATA_DIR set (every smoke launch sets it); unknown ids and a
+	// missing data dir fall back to the default. Read at creation time, so
+	// toggling the env between loads is what this exercises.
+	{
+		const savedPin = process.env.ELECTRON_SMOKE_MODEL_ID;
+		const savedDataDir = process.env.MEMORIES_DATA_DIR;
+		const freshPinLibrary = (pin, withDataDir) => {
+			const pinDir = fs.mkdtempSync(path.join(os.tmpdir(), "scm-libpin-"));
+			if (pin === null) delete process.env.ELECTRON_SMOKE_MODEL_ID;
+			else process.env.ELECTRON_SMOKE_MODEL_ID = pin;
+			if (withDataDir) process.env.MEMORIES_DATA_DIR = pinDir;
+			else delete process.env.MEMORIES_DATA_DIR;
+			store.initLibraryStore({ userDataDir: pinDir });
+			store.resetLibraryCaches();
+			return store.loadLibrary();
+		};
+		try {
+			assert.equal(
+				freshPinLibrary("clip-vit-l14-336", true).modelId,
+				"clip-vit-l14-336",
+				"smoke pin seeds a fresh library with the pinned model",
+			);
+			assert.equal(
+				freshPinLibrary("no-such-model", true).modelId,
+				DEFAULT_MODEL_ID,
+				"unknown smoke pin falls back to the default model",
+			);
+			assert.equal(
+				freshPinLibrary("clip-vit-l14-336", false).modelId,
+				DEFAULT_MODEL_ID,
+				"smoke pin without MEMORIES_DATA_DIR is ignored",
+			);
+		} finally {
+			if (savedPin === undefined) delete process.env.ELECTRON_SMOKE_MODEL_ID;
+			else process.env.ELECTRON_SMOKE_MODEL_ID = savedPin;
+			if (savedDataDir === undefined) delete process.env.MEMORIES_DATA_DIR;
+			else process.env.MEMORIES_DATA_DIR = savedDataDir;
+			store.initLibraryStore({ userDataDir: dir });
+			store.resetLibraryCaches();
+		}
+	}
+
 	console.log("library-store: all assertions passed");
 }, 30000);

@@ -21,6 +21,18 @@
 #   electron: cto — Week-1 fixes (prune guard, bin quarantine, atomic saves, sandbox, CSP, rank perf)
 #   electron: grid — 50k-row virtualization
 #   electron: llms — Settings click-path (self-skips while parked)
+#   electron: gemma-slice — shipped-default (EmbeddingGemma-2) ranking + segments
+#
+# Fixture model pin: every suite runs its fresh libraries under CLIP
+# (ELECTRON_SMOKE_MODEL_ID, honored by the store only for smoke launches)
+# except the gemma-slice and the standalone indexer smoke, which cover the
+# shipped EmbeddingGemma-2 default. Gemma costs ~5.8s/img CPU vs CLIP's
+# ~0.5s, which pushed this battery past the 120m CI job cap on 2026-12-14;
+# the pin keeps the battery ~30m while the slice keeps the default path
+# honest. Override with SCM_SMOKE_PIN_MODEL. Each electron suite runs
+# under a watchdog (SCM_SMOKE_SUITE_TIMEOUT_S, default 1500s, 0 disables):
+# a hung suite fails with exit 124 and the battery continues to its
+# summary instead of eating the whole job.
 #
 # Manual probes deliberately NOT in this battery (they need a real-library
 # copy, or are benchmarks / screenshot reviews — see package.json smoke:*):
@@ -37,6 +49,9 @@ MODELS="$HOME/Library/Application Support/scm/models"
 OCR_DATA="$HOME/Library/Application Support/scm/ocr-data"
 LOG=/tmp/scm-battery.log
 : >"$LOG"
+
+SMOKE_PIN_MODEL="${SCM_SMOKE_PIN_MODEL:-clip-vit-l14-336}"
+SUITE_TIMEOUT_S="${SCM_SMOKE_SUITE_TIMEOUT_S:-1500}"
 
 FAILED=0
 STEP_NAME=""
@@ -73,6 +88,30 @@ setup_tmp() {
 	echo "$tmp"
 }
 
+# Watchdog: run "$@" in its own process group and kill the group (TERM,
+# then KILL after a grace sleep) if it outlives $1 seconds; exit 124 on
+# timeout, the child's own exit code otherwise. perl because macOS has no
+# timeout(1) guarantee (stock runners ship neither timeout nor gtimeout).
+with_timeout() {
+	local secs="$1"
+	shift
+	if [ "$secs" = "0" ]; then
+		"$@"
+		return $?
+	fi
+	perl -e '
+		my ($secs, @cmd) = @ARGV;
+		my $pid = fork();
+		if (!defined $pid) { exit 127; }
+		if ($pid == 0) { setpgrp(0, 0); exec { $cmd[0] } @cmd; exit 127; }
+		local $SIG{ALRM} = sub { kill("TERM", -$pid); sleep 2; kill("KILL", -$pid); exit 124; };
+		alarm $secs;
+		waitpid($pid, 0);
+		my $st = $?;
+		exit(($st & 127) ? 128 + ($st & 127) : ($st >> 8));
+	' -- "$secs" "$@"
+}
+
 # One Electron launch: MEMORIES_DATA_DIR + whatever env flags are passed.
 # (node_modules/.bin — npm adds it to PATH, a bare bash script does not.)
 # "$@" carries NAME=value env pairs; env(1) applies them because stock macOS
@@ -83,7 +122,16 @@ setup_tmp() {
 electron_run() {
 	local tmp="$1"
 	shift
-	env MEMORIES_DATA_DIR="$tmp" "$@" "$ROOT/node_modules/.bin/electron" . >>"$LOG" 2>&1
+	# Fixture model pin (see header): default to $SMOKE_PIN_MODEL unless the
+	# caller pins its own via ELECTRON_SMOKE_MODEL_ID=... in "$@".
+	local pin="$SMOKE_PIN_MODEL"
+	local kv
+	for kv in "$@"; do
+		case "$kv" in
+		ELECTRON_SMOKE_MODEL_ID=*) pin="${kv#ELECTRON_SMOKE_MODEL_ID=}" ;;
+		esac
+	done
+	with_timeout "$SUITE_TIMEOUT_S" env MEMORIES_DATA_DIR="$tmp" ELECTRON_SMOKE_MODEL_ID="$pin" "$@" "$ROOT/node_modules/.bin/electron" . >>"$LOG" 2>&1
 	local ok=$?
 	# Per-step exit code: a suite can pass every assertion and still exit
 	# non-zero (a late quit-drain error) — make that visible per step.
@@ -158,7 +206,11 @@ bun test test/token-parity.test.ts >>"$LOG" 2>&1 || { tail -25 "$LOG"; FAILED=1;
 bun test test/ipc-error.test.ts >>"$LOG" 2>&1 || { tail -25 "$LOG"; FAILED=1; }
 
 step "smoke: indexer worker (default EmbeddingGemma-2 model)"
-TRANSFORMERS_CACHE="$MODELS" bun run smoke:indexer >>"$LOG" 2>&1 || { tail -25 "$LOG"; FAILED=1; }
+with_timeout "$SUITE_TIMEOUT_S" env TRANSFORMERS_CACHE="$MODELS" bun run smoke:indexer >>"$LOG" 2>&1 || { tail -25 "$LOG"; FAILED=1; }
+
+step "electron: gemma-slice — shipped-default (EmbeddingGemma-2) photo ranking + scene segments"
+TMPGEMMA=$(setup_tmp scm-gemma-slice)
+electron_run "$TMPGEMMA" ELECTRON_SMOKE_GEMMA_SLICE=1 ELECTRON_SMOKE_MODEL_ID=embeddinggemma2-text-vision || FAILED=1
 
 step "electron: e2e import + semantic ranking (warm)"
 TMP1=$(setup_tmp scm-e2e)
@@ -223,7 +275,7 @@ electron_run "$TMP11" ELECTRON_SMOKE=1 ELECTRON_SMOKE_CTO=1 || FAILED=1
 
 step "electron: grid — 50k-row virtualization (bounded tiles, reachable ends, stable span)"
 TMP12=$(setup_tmp scm-grid)
-MEMORIES_DATA_DIR="$TMP12" node "$ROOT/scripts/perf-grid-fixture.js" >>"$LOG" 2>&1 || { tail -25 "$LOG"; FAILED=1; }
+with_timeout "$SUITE_TIMEOUT_S" env MEMORIES_DATA_DIR="$TMP12" node "$ROOT/scripts/perf-grid-fixture.js" >>"$LOG" 2>&1 || { tail -25 "$LOG"; FAILED=1; }
 electron_run "$TMP12" ELECTRON_SMOKE=1 ELECTRON_SMOKE_GRID=1 || FAILED=1
 
 echo "" | tee -a "$LOG"

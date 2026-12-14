@@ -184,6 +184,25 @@ export function ensureLibraryBins(): Library {
 	return l;
 }
 
+// Smoke-only fresh-library model pin (ELECTRON_SMOKE_MODEL_ID). The smoke
+// battery pins its fixtures to a fast model (see scripts/smoke-all.sh) while
+// the shipped default stays EmbeddingGemma-2; without a pin the battery's
+// per-image CPU cost ballooned ~10x and blew the CI job cap (2026-12-14).
+// Honored only with a registry-valid id AND MEMORIES_DATA_DIR set (every
+// smoke launch sets it), read at library-creation time so tests can toggle
+// it. Existing libraries keep their stored modelId — this seeds fresh ones.
+function smokeModelOverride(): string | null {
+	const id = process.env.ELECTRON_SMOKE_MODEL_ID;
+	if (!id || !process.env.MEMORIES_DATA_DIR) return null;
+	if (!getModel(id)) {
+		console.warn(
+			`[memories] ELECTRON_SMOKE_MODEL_ID=${id} is not a known model; using default`,
+		);
+		return null;
+	}
+	return id;
+}
+
 // Reads the per-model bin pair, falling back to the legacy pre-v4 names when
 // this model's own files don't exist yet (an upgrade from an old install: the
 // old pair IS the default model's pair). Returns [embeddings, phrases].
@@ -206,7 +225,7 @@ export function loadLibrary(): Library {
 		diskRowCount: 0,
 		phraseDim: 0,
 		textMean: null,
-		modelId: DEFAULT_MODEL_ID,
+		modelId: smokeModelOverride() ?? DEFAULT_MODEL_ID,
 		// Set only while an index references a retired or unknown vision
 		// model. Main re-embeds it before it ever persists the resolved model
 		// id, so incompatible vectors can never be served as the replacement.

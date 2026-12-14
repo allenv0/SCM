@@ -9,6 +9,16 @@
 # that needs the full battery can get it via a push to main, a manual
 # dispatch, or the `battery` label (documented tradeoff, not an oversight).
 #
+# Fixture model pin: smoke-all.sh / pr-subset.sh pin fresh libraries to CLIP
+# via ELECTRON_SMOKE_MODEL_ID (store-honored for smoke launches only). The
+# shipped default is EmbeddingGemma-2 (~5.8s/img CPU vs CLIP's ~0.5s); with
+# every suite on Gemma the battery blew the 120m job cap on 2026-12-14. The
+# default path stays covered by the indexer smoke + the gemma-slice suite +
+# migrate's preload-all. Each suite also runs under a per-suite watchdog
+# (SCM_SMOKE_SUITE_TIMEOUT_S), and the log uploads below fire on cancella-
+# tion too — a job-cap kill previously skipped them (`if: failure()` is
+# false for cancelled jobs) and took the only full log with it.
+#
 # Environment risks (fix-forward, see log on red):
 # - Electron smoke opens real BrowserWindows. macOS runners have a WindowServer
 #   and this works for most Electron projects, but if suites fail with
@@ -228,11 +238,14 @@ jobs:
         run: SCM_REQUIRE_PACKAGED=1 bun run test:packaged-size
 
       - name: Upload subset log on failure
-        if: failure()
+        # always() + cancelled(): a job-timeout kill reports `cancelled`,
+        # for which failure() is false — the log must still upload.
+        if: ${{ always() && (failure() || cancelled()) }}
         uses: actions/upload-artifact@v7
         with:
           name: scm-pr-subset-log
           path: /tmp/scm-pr-subset.log
+          if-no-files-found: warn
           retention-days: 14
 
   battery:
@@ -283,9 +296,12 @@ jobs:
           SCM_REQUIRE_PACKAGED=1 bun run test:packaged-size
 
       - name: Upload battery log on failure
-        if: failure()
+        # always() + cancelled(): a job-timeout kill reports `cancelled`,
+        # for which failure() is false — the log must still upload.
+        if: ${{ always() && (failure() || cancelled()) }}
         uses: actions/upload-artifact@v7
         with:
           name: scm-battery-log
           path: /tmp/scm-battery.log
+          if-no-files-found: warn
           retention-days: 14

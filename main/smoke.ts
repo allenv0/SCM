@@ -175,6 +175,26 @@ export async function runSmokeModes(deps: SmokeDeps): Promise<boolean> {
 	// renderer, then quits. With ELECTRON_SMOKE_E2E=1 it additionally
 	// imports two generated test photos through the real import path and
 	// checks that semantic queries rank the right one first.
+	if (process.env.ELECTRON_SMOKE_GEMMA_SLICE) {
+		try {
+			const { runGemmaSliceTest } = requireDev("scripts/e2e/gemma-slice.js");
+			await runGemmaSliceTest({
+				app,
+				importPaths,
+				loadLibrary,
+				askIndexer,
+				cosine,
+				loadSegments,
+			});
+			console.log("[smoke] OK");
+		} catch (err) {
+			console.error("[smoke] FAILED:", err);
+			process.exitCode = 1;
+		}
+		quitSmoke();
+		return true;
+	}
+
 	if (process.env.ELECTRON_SMOKE_REVEAL) {
 		try {
 			const { runRevealTest } = requireDev("scripts/e2e/reveal.js");
