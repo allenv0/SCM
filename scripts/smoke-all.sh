@@ -6,7 +6,7 @@
 # exits non-zero if any failed (per-suite tails stay visible in the log).
 #
 #   unit:    full bun:test suite (test/) + curated node-style harnesses
-#   smoke:   indexer worker (default CLIP ViT-L/14@336 embeds)
+#   smoke:   indexer worker (default EmbeddingGemma-2 embeds)
 #   electron: e2e import + ranking (warm), then cold-restart persistence
 #   electron: phase4 — scene pipeline + OCR + migration backfill + trays
 #   electron: deep — the full-feature battery (33-file library, every UI)
@@ -157,7 +157,7 @@ bun test test/cjk-tokens.test.ts >>"$LOG" 2>&1 || { tail -25 "$LOG"; FAILED=1; }
 bun test test/token-parity.test.ts >>"$LOG" 2>&1 || { tail -25 "$LOG"; FAILED=1; }
 bun test test/ipc-error.test.ts >>"$LOG" 2>&1 || { tail -25 "$LOG"; FAILED=1; }
 
-step "smoke: indexer worker (default CLIP ViT-L/14@336 model)"
+step "smoke: indexer worker (default EmbeddingGemma-2 model)"
 TRANSFORMERS_CACHE="$MODELS" bun run smoke:indexer >>"$LOG" 2>&1 || { tail -25 "$LOG"; FAILED=1; }
 
 step "electron: e2e import + semantic ranking (warm)"

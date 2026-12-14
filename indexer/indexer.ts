@@ -9,7 +9,7 @@
 //   { type: "get-text-mean" }             → { type: "text-mean-done", id, ok, textMean, error }
 //   { type: "shutdown" }                  → process.exit(0)
 // Model download progress is broadcast as { type: "model", phase: "loading", progress }.
-// The model is selected by INDEXER_MODEL (registry id; default clip-vit-l14-336).
+// The model is selected by INDEXER_MODEL (registry id; default embeddinggemma2-text-vision).
 // Also usable standalone: `node indexer/indexer.js --smoke` runs a self-test
 // with a generated image + real query (no parentPort needed).
 

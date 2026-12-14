@@ -79,16 +79,45 @@ export interface ModelConfig {
 }
 
 export const MODELS: Record<string, ModelConfig> = {
+	"embeddinggemma2-text-vision": {
+		repo: "onnx-community/embeddinggemma-2-ONNX",
+		label: "EmbeddingGemma-2 (text+vision)",
+		description:
+			"Default for new libraries. Google unified 768-d multimodal (text+vision q8, ~509MB). Multilingual (100+ langs) + code specialist. Uses task prefixes; CPU much slower than CLIP (~5.8s/img measured 2026-12 — accepted tradeoff for multilingual quality); audio encoder skipped.",
+		dim: 768,
+		// Decode pre-resize target; the AutoProcessor's image_processor
+		// (max_soft_tokens) does the final aspect-aware resize. 512 keeps
+		// detail for the 280-token budget without blowing RAM.
+		inputSize: 512,
+		family: "embeddinggemma",
+		dtype: "q8",
+		visionTokenBudget: 280,
+		skipAudio: true,
+		license: "Apache-2.0",
+		speed: "slowest",
+		quality: "multilingual + code",
+		thresholds: null,
+		// Measured 2026-10-11 via HEAD on resolve/main:
+		//   onnx/model_quantized.onnx_data 313,724,928 B
+		//   onnx/vision_encoder_quantized.onnx_data 195,228,672 B
+		// Floors sit ~5% below; the stub .onnx files are <1MB (external
+		// _data holds weights) so only _data is guarded. Same discard +
+		// atomic re-download semantics as the other models.
+		minimumWeightBytes: {
+			"onnx/model_quantized.onnx_data": 298_000_000,
+			"onnx/vision_encoder_quantized.onnx_data": 185_000_000,
+		},
+	},
 	"clip-vit-l14-336": {
 		repo: "Xenova/clip-vit-large-patch14-336",
 		label: "CLIP ViT-L/14@336",
 		description:
-			"Default for new libraries. Chosen for the strongest real-world video scene-search results in SCM. ~480–570ms/img CPU, ~435MB download. Use SigLIP-2 for faster bulk import.",
+			"Chosen for the strongest real-world video scene-search results in SCM's validation. ~480–570ms/img CPU, ~435MB download. Use SigLIP-2 for faster bulk import; EmbeddingGemma-2 (default) for multilingual libraries.",
 		dim: 768,
 		inputSize: 336,
 		visionQuantized: true,
 		license: "MIT",
-		speed: "slowest",
+		speed: "slower",
 		quality: "best scene search",
 		thresholds: null,
 		// Guard against truncated downloads being reused as cache hits
@@ -124,56 +153,33 @@ export const MODELS: Record<string, ModelConfig> = {
 			"onnx/text_model_quantized.onnx": 540_000_000,
 		},
 	},
-	"embeddinggemma2-text-vision": {
-		repo: "onnx-community/embeddinggemma-2-ONNX",
-		label: "EmbeddingGemma-2 (text+vision)",
-		description:
-			"Google unified 768-d multimodal (text+vision q8, ~509MB). Multilingual (100+ langs) + code specialist; opt-in alternative — CLIP stays default. Uses task prefixes; CPU slower than SigLIP; audio encoder skipped.",
-		dim: 768,
-		// Decode pre-resize target; the AutoProcessor's image_processor
-		// (max_soft_tokens) does the final aspect-aware resize. 512 keeps
-		// detail for the 280-token budget without blowing RAM.
-		inputSize: 512,
-		family: "embeddinggemma",
-		dtype: "q8",
-		visionTokenBudget: 280,
-		skipAudio: true,
-		license: "Apache-2.0",
-		speed: "slower",
-		quality: "multilingual + code",
-		thresholds: null,
-		// Measured 2026-10-11 via HEAD on resolve/main:
-		//   onnx/model_quantized.onnx_data 313,724,928 B
-		//   onnx/vision_encoder_quantized.onnx_data 195,228,672 B
-		// Floors sit ~5% below; the stub .onnx files are <1MB (external
-		// _data holds weights) so only _data is guarded. Same discard +
-		// atomic re-download semantics as the other models.
-		minimumWeightBytes: {
-			"onnx/model_quantized.onnx_data": 298_000_000,
-			"onnx/vision_encoder_quantized.onnx_data": 185_000_000,
-		},
-	},
 };
 
 // Retired IDs must remain recognizable even though they are deliberately
 // absent from MODELS. The library loader uses this table to preserve the old
 // on-disk index until main has fully re-embedded it into the replacement — a
 // plain resolve-to-default would otherwise pair stale-dim rows (e.g. 512-d
-// MobileCLIP) with a 768-d CLIP worker and silently make the library
-// unsearchable. All retirements target the default: it is the validated
-// scene-search pick, so a migrated library lands on supported ground.
+// MobileCLIP) with a 768-d default worker and silently make the library
+// unsearchable. All retirements target the default (currently
+// EmbeddingGemma-2), so a migrated library lands on supported ground.
 export const RETIRED_MODEL_MIGRATIONS: Readonly<
 	Record<string, Readonly<{ targetId: string }>>
 > = Object.freeze({
-	"mobileclip2-s2": Object.freeze({ targetId: "clip-vit-l14-336" }),
-	"siglip2-base-patch16-224": Object.freeze({ targetId: "clip-vit-l14-336" }),
-	"siglip-base-patch16-384": Object.freeze({ targetId: "clip-vit-l14-336" }),
+	"mobileclip2-s2": Object.freeze({ targetId: "embeddinggemma2-text-vision" }),
+	"siglip2-base-patch16-224": Object.freeze({
+		targetId: "embeddinggemma2-text-vision",
+	}),
+	"siglip-base-patch16-384": Object.freeze({
+		targetId: "embeddinggemma2-text-vision",
+	}),
 });
 
-// Default: CLIP ViT-L/14@336. SCM's hands-on video-scene-search validation
-// found it returns the strongest scenes despite its slower import path. Fresh
-// libraries use it; existing supported libraries retain their chosen model.
-export const DEFAULT_MODEL_ID = "clip-vit-l14-336";
+// Default: EmbeddingGemma-2. Chosen as the multilingual-first default despite
+// slower CPU import (~5.8s/img vs CLIP's ~0.66s in the 2026-12 promotion-gate
+// run — gates verdict HOLD on speed; owner accepted the tradeoff for
+// multilingual quality). Fresh libraries use it; existing supported libraries
+// retain their chosen model.
+export const DEFAULT_MODEL_ID = "embeddinggemma2-text-vision";
 
 export function getModel(modelId: string | undefined): ModelConfig | null {
 	return MODELS[modelId as string] || null;

@@ -147,7 +147,7 @@ async function runSceneNoiseTest(ctx) {
 	const modelId = ctx.loadLibrary().modelId;
 	await waitFor(
 		() => ctx.getEnrichQueue() === 0,
-		240000,
+		1200000, // budgeted for the default model (EmbeddingGemma-2 CPU embed is ~5.8s/img)
 		"enrichment queue drain",
 	);
 	await waitFor(
@@ -161,7 +161,7 @@ async function runSceneNoiseTest(ctx) {
 			}
 			return true;
 		},
-		240000,
+		1200000, // budgeted for the default model (EmbeddingGemma-2 CPU embed is ~5.8s/img)
 		"every clip enriched",
 	);
 	check("segments: every clip has scene segments", () => {

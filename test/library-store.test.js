@@ -83,11 +83,11 @@ test("library-store: persistence, paths and caches", async () => {
 
 	// MobileCLIP is retired from the live registry but must still be
 	// recognized long enough to trigger a safe re-embed. A plain fallback to
-	// CLIP would pair its old 512-d vectors with CLIP's 768-d query vectors.
-	assert.equal(DEFAULT_MODEL_ID, "clip-vit-l14-336");
+	// the default would pair its old 512-d vectors with 768-d query vectors.
+	assert.equal(DEFAULT_MODEL_ID, "embeddinggemma2-text-vision");
 	assert.equal(MODELS["mobileclip2-s2"], undefined);
 	assert.deepEqual(getRetiredModelMigration("mobileclip2-s2"), {
-		targetId: "clip-vit-l14-336",
+		targetId: "embeddinggemma2-text-vision",
 	});
 	assert.equal(resolveModelId("mobileclip2-s2"), DEFAULT_MODEL_ID);
 	// The two retired SigLIPs follow the same path: absent from the live
@@ -98,7 +98,7 @@ test("library-store: persistence, paths and caches", async () => {
 	]) {
 		assert.equal(MODELS[retiredId], undefined);
 		assert.deepEqual(getRetiredModelMigration(retiredId), {
-			targetId: "clip-vit-l14-336",
+			targetId: "embeddinggemma2-text-vision",
 		});
 		assert.equal(resolveModelId(retiredId), DEFAULT_MODEL_ID);
 	}

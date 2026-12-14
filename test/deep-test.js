@@ -1109,7 +1109,16 @@ async function runDeepTest(ctx) {
 			})()
 		`);
 			if (out.error) throw new Error(out.error);
-			if (!out.selected || !out.selected.includes("CLIP")) {
+			// Active must be the library's model, whatever the current default
+			// is — deriving it keeps this green across default-model flips.
+			const activeLabel = require("../dist-main/indexer/models.js").getModel(
+				ctx.loadLibrary().modelId,
+			)?.label;
+			if (
+				!out.selected ||
+				!activeLabel ||
+				!out.selected.includes(activeLabel)
+			) {
 				throw new Error(`unexpected active model: ${out.selected}`);
 			}
 		},

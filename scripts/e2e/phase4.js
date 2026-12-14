@@ -241,7 +241,11 @@ async function runPhase4DeepTest(ctx) {
 			const c = loadSegments(modelId);
 			return c.loaded && (c.videos.get("phase4-clip.mp4") || []).length >= 4;
 		},
-		120000,
+		// Budget for the default model (EmbeddingGemma-2 CPU embed ~5.8s/img,
+		// gate run 2026-12); the CLIP-era 120s no longer covers multi-frame
+		// segment enrichment. waitFor returns as soon as the condition holds,
+		// so a generous cap costs nothing on a fast model.
+		600000,
 		"clip scene enrichment (≥4 shots)",
 	);
 
@@ -318,7 +322,7 @@ async function runPhase4DeepTest(ctx) {
 				const c2 = loadSegments(loadLibrary().modelId);
 				return (c2.videos.get("phase4-long-clip.mp4") || []).length >= 18;
 			},
-			120000,
+			900000, // default-model (EmbeddingGemma-2) multi-frame budget, see above
 			"long-clip enrichment (18 segments across 2 chunks)",
 		);
 		// The wait above observes the in-memory cache; the bin-file checks
@@ -435,7 +439,7 @@ async function runPhase4DeepTest(ctx) {
 					(c3.videos.get("phase4-long-balanced.mp4") || []).length >= balBudget
 				);
 			},
-			120000,
+			900000, // default-model (EmbeddingGemma-2) multi-frame budget, see above
 			`long-balanced enrichment (${balBudget} segments across 2 chunks)`,
 		);
 		// Same in-memory/bin race as the multi-chunk block above: the bin
@@ -918,7 +922,7 @@ async function runPhase4DeepTest(ctx) {
 				c2.loaded && c2.videos.has("phase4-clip.mp4") && c2.rows.length > 0
 			);
 		},
-		120000,
+		600000, // backfill re-enriches with the library (default) model
 		"backfill re-enrichment",
 	);
 	const c2 = loadSegments(modelId);
@@ -929,7 +933,7 @@ async function runPhase4DeepTest(ctx) {
 	});
 	await waitFor(
 		() => getEnrichQueue().length === 0,
-		120000,
+		300000,
 		"post-backfill drain",
 	);
 
