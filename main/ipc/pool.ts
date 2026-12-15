@@ -624,18 +624,23 @@ async function growPool() {
 
 // Round-robin dispatch across live workers; queries and batch embeds share
 // the pool (a query landing on a busy worker is an edge case, not the norm).
+// embed-query gets a longer wall: it serializes behind enrichment chunks
+// on the single default worker, and under the EmbeddingGemma-2 default a
+// chunk batch legitimately keeps it waiting past 180s (observed in CI
+// 2026-12-14). Waiting for the answer beats failing the search.
 function askIndexer(message: IndexerInbound) {
 	const live = indexerWorkers.filter((w) => !w.dead && w.process);
 	if (live.length === 0) {
 		return Promise.reject(new Error("Indexer not running"));
 	}
 	const worker = live[pickRoundRobin++ % live.length] as IndexerWorker; // length > 0 here
+	const timeoutMs = message.type === "embed-query" ? 600000 : 180000;
 	return new Promise((resolve, reject) => {
 		const id = `r${++requestId}`;
 		const timer = setTimeout(() => {
 			worker.pending.delete(id);
 			reject(new Error("Indexer request timed out"));
-		}, 180000);
+		}, timeoutMs);
 		worker.pending.set(id, { resolve, reject, timer });
 		worker.process?.postMessage({ ...message, id });
 	});

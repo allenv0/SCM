@@ -1,19 +1,21 @@
 "use strict";
 
-// Regression test (ELECTRON_SMOKE=1 + ELECTRON_SMOKE_SCENENOISE=1): a
-// "movie-heavy" library is one with enough shots that a gibberish query —
-// which embeds near the text centroid and scores hot on almost every frame —
-// would clear the scene ranking's cutoff on 30-50% of segments and flood
-// Scenes mode with the same films (the bug: "some videos keep appearing at
-// the top no matter what I search"). The scene-noise gate
-// (SCENE_NOISE_FRACTION in useMemorySearch) must return "no scene matches"
-// for such queries while genuine color queries still surface their scenes.
+// Slimmed e2e half of the scene-noise regression test
+// (ELECTRON_SMOKE=1 + ELECTRON_SMOKE_SCENENOISE=1). The gate arithmetic
+// itself (a gibberish query embedding near the text centroid scores hot
+// on almost every segment and must stand down; genuine queries must not)
+// is covered deterministically — with synthetic segment vectors at exact
+// fractions — by test/scene-noise-gate.test.ts against the extracted
+// src/lib/scene-noise.ts gate. This suite's remaining job is the wiring
+// it can't prove alone: real clips import, background enrichment produces
+// segments under the active (possibly default-Gemma) model, and a genuine
+// color query surfaces scene cards in the real renderer.
 //
-// Fixture: 12 two-tone solid-color clips (like a wall of short films) —
-// measured with the real SigLIP-2 model: the gibberish query clears the
-// cutoff on ~45% of segments (gate fires), "blue"/"red" on ~24% (gate keeps
-// them). Without the gate this test fails: the gibberish search fills the
-// grid with clip cards instead of showing "No scene matches".
+// History: this file used to import a 12-clip movie wall and assert the
+// gibberish empty state end-to-end. That cost ~100 segment embeds per run
+// (≈35m under the Gemma default on CI) to re-prove fraction arithmetic
+// the unit test now pins exactly; the measured geometry notes are in
+// the gate's source comment (src/lib/scene-noise.ts).
 
 const path = require("path");
 const fs = require("fs");
@@ -21,36 +23,20 @@ const cp = require("child_process");
 
 module.exports = { runSceneNoiseTest };
 
-// Two-tone clips: each is two solid-color shots concatenated, so every clip
-// contributes several distinct segment vectors — the "many shots per film"
-// property that made long movies dominate scene search.
+// Two two-tone clips: each is two solid-color shots concatenated, so the
+// enrichment pass still has to produce multi-shot segment sets, and the
+// genuine query below has a same-color segment to find. (The movie-wall
+// fixture this replaced is unnecessary now that the gate is unit-tested.)
 const CLIP_COLORS = [
 	["red", "coral"],
-	["orange", "gold"],
-	["yellow", "lime"],
-	["green", "teal"],
-	["cyan", "skyblue"],
 	["blue", "navy"],
-	["indigo", "purple"],
-	["magenta", "pink"],
-	["brown", "tan"],
-	["white", "silver"],
-	["gray", "dimgray"],
-	["black", "maroon"],
 ];
 
-const GIBBERISH_QUERY = "zzzxq";
-// NOTE (CLIP default): this was "zzzxq nonsense", chosen for SigLIP-2
-// geometry (gibberish cleared the cutoff on ~45% of segments). Under CLIP,
-// "nonsense" is a real word with visual affinity for dark/muted solids, so
-// the full string spikes a few clips (23% above cutoff — just under the
-// gate) instead of flooding. The bare nonsense token has no referent and
-// floods ~85% under CLIP, which is what this gate is for. Measured
-// 2026-09-26 on this exact fixture (CLIP ViT-L/14@336, centered cosines).
-// Positive control: measured on this exact fixture the query clears the
-// scene cutoff on ~5% of segments (well under SCENE_NOISE_FRACTION), so the
-// gate keeps its hits — proving the fixture and gate discriminate instead of
-// returning nothing for every query.
+// Positive control: measured on the original wall fixture this query
+// clears the scene cutoff on ~5% of segments (well under
+// SCENE_NOISE_FRACTION), so the gate keeps its hits — proving the
+// fixture and gate discriminate instead of returning nothing for every
+// query.
 const GENUINE_QUERY = "red";
 
 async function runSceneNoiseTest(ctx) {
@@ -147,7 +133,7 @@ async function runSceneNoiseTest(ctx) {
 	const modelId = ctx.loadLibrary().modelId;
 	await waitFor(
 		() => ctx.getEnrichQueue() === 0,
-		1200000, // budgeted for the default model (EmbeddingGemma-2 CPU embed is ~5.8s/img)
+		1200000, // generous cap for the default model (EmbeddingGemma-2 CPU embed is ~5.8s/img); returns as soon as drained
 		"enrichment queue drain",
 	);
 	await waitFor(
@@ -161,7 +147,7 @@ async function runSceneNoiseTest(ctx) {
 			}
 			return true;
 		},
-		1200000, // budgeted for the default model (EmbeddingGemma-2 CPU embed is ~5.8s/img)
+		1200000, // generous cap for the default model; returns as soon as enriched
 		"every clip enriched",
 	);
 	check("segments: every clip has scene segments", () => {
@@ -218,7 +204,6 @@ async function runSceneNoiseTest(ctx) {
 				return { cards: last, state: state.slice(0, 120) };
 			};
 
-			const gibberish = await search(${JSON.stringify(GIBBERISH_QUERY)}, 30000);
 			const genuine = await search(${JSON.stringify(GENUINE_QUERY)}, 30000);
 
 			// clear up: back to All, empty query
@@ -227,28 +212,15 @@ async function runSceneNoiseTest(ctx) {
 			const clear = document.querySelector('button[aria-label="Clear search"]');
 			if (clear) clear.click();
 			await sleep(800);
-			return { gibberish, genuine, alts: alts().slice(0, 5) };
+			return { genuine, alts: alts().slice(0, 5) };
 		})()
 	`);
 	if (out.error) throw new Error(out.error);
 
-	// Gibberish must surface NO scene cards — the whole regression.
-	check("gibberish query → no scene matches on a movie-heavy library", () => {
-		if (out.gibberish.error) throw new Error(out.gibberish.error);
-		if (out.gibberish.cards.length > 0) {
-			throw new Error(
-				`gibberish query returned ${out.gibberish.cards.length} scene cards: ${out.gibberish.cards.slice(0, 6).join(" | ")}`,
-			);
-		}
-		if (!out.gibberish.emptyState) {
-			throw new Error(
-				`gibberish query did not hit the no-scene-match state: ${JSON.stringify(out.gibberish)}`,
-			);
-		}
-	});
-
-	// Positive control: a genuine color query still surfaces scenes — the
-	// gate must not have over-cut everything.
+	// Positive control: a genuine color query still surfaces scenes —
+	// the enriched segments are wired through ranking to the renderer
+	// (the gibberish/no-matches half of the old regression is now the
+	// unit gate test's job; see header).
 	check("genuine query still surfaces scene cards", () => {
 		if (out.genuine.error) throw new Error(out.genuine.error);
 		if (out.genuine.cards.length === 0) {

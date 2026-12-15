@@ -142,11 +142,20 @@ async function runWatchedFoldersTest(ctx) {
 		// the LIVE watcher (fs event → debounce → sync → import), and the
 		// batch must fully settle before the next assertion.
 		await gen(folder, "gamma.jpg", [60, 200, 120]);
+		// Generous caps for the default model: the launch/live sync only
+		// starts once the indexer worker is ready, which is minutes-scale
+		// on a cold Gemma load. waitFor returns as soon as the condition
+		// holds, so headroom costs nothing on a warm worker.
 		await waitFor(
 			() => loadLibrary().filenames.includes("gamma.jpg"),
 			"live watcher to import gamma.jpg",
+			300000,
 		);
-		await waitFor(() => !isImportInFlight(), "live watcher import to finish");
+		await waitFor(
+			() => !isImportInFlight(),
+			"live watcher import to finish",
+			300000,
+		);
 
 		// A re-scan of a fully-synced folder adds nothing, skips everything,
 		// and does not re-report it as watched.
@@ -186,8 +195,9 @@ async function runWatchedFoldersTest(ctx) {
 					loadLibrary().filenames.includes(n),
 				),
 			"launch sync to import beta.jpg + epsilon.jpg",
+			600000, // launch sync waits on indexerReady (cold Gemma load) first
 		);
-		await waitFor(() => !isImportInFlight(), "launch sync to finish");
+		await waitFor(() => !isImportInFlight(), "launch sync to finish", 300000);
 		const l = loadLibrary();
 		for (const name of [
 			"alpha.jpg",

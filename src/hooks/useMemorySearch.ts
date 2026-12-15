@@ -12,6 +12,11 @@ import {
 import { isVideoFile } from "@/lib/media";
 import type { OcrWordBox } from "@/lib/ocrHighlights";
 import { cosineSimilarity } from "@/lib/semanticUtils";
+import {
+	hasDiscriminativeSceneEvidence,
+	exceedsSceneNoiseFraction,
+	type SceneSegment,
+} from "@/lib/scene-noise";
 import { initialSearchStatus, searchStatusReducer } from "@/lib/searchStatus";
 import type {
 	MigratePhase,
@@ -26,15 +31,8 @@ const SEGMENTS_URL = "/memory-segments.json";
 const SEGMENT_EMBEDDINGS_URL = "/memory-segment-embeddings.bin";
 const QUERY_CACHE_MAX = 100;
 
-// One shot segment: t = midpoint frame to seek to, dur = shot span, off =
-// row index into the shared segment bin, poster = scene-poster index
-// (see DESIGN-SCENE-SEARCH.md §5 and media.ts scenePosterFor).
-interface SceneSegment {
-	t: number;
-	dur: number;
-	off: number;
-	poster: number;
-}
+// SceneSegment + the scene-noise gate live in @/lib/scene-noise (pure,
+// unit-tested with synthetic vectors — see test/scene-noise-gate.test.ts).
 
 // A scene must beat the file-level evidence by this much to re-rank the
 // video within the candidate window (pure-CLIP segment cosine vs the hybrid
@@ -50,26 +48,6 @@ const RESCUE_MAX = 3;
 // Per-video cap in deep "Scenes" mode: one movie must not flood the grid
 // with its best 20 shots, however semantically rich it is.
 const SCENES_PER_VIDEO = 3;
-
-// A query whose segments clear the scene ranking's own cutoff almost
-// EVERYWHERE has no discriminative scene evidence — gibberish /
-// ultra-generic queries embed near the text centroid, so every movie
-// frame scores hot and the same long films (max over 128 shots each)
-// surface for EVERY query. Measured on a real movie-heavy library:
-// gibberish queries clear their cutoff on 30-50%+ of segments, genuine
-// ones on <10% (a tiny solid-color fixture sits at ~7%). Above this
-// fraction, Scenes mode returns "no scene match" and the files-mode
-// scene pass stands down instead of wallpapering the grid with the same
-// films.
-const SCENE_NOISE_FRACTION = 0.25;
-
-// The fraction gate above is statistically meaningless on a tiny corpus —
-// with a handful of segments each one is ~10% and any two-shot video trips
-// it, so small libraries would get "no scene match" for genuine queries.
-// Below this many scored segments the gate stands down and the ranking
-// cutoff alone decides (movie-heavy libraries, where the gate matters,
-// always clear it).
-const SCENE_NOISE_MIN_SEGMENTS = 20;
 
 // Desktop variant of the site's useMemorySearch: the CLIP model lives in the
 // Electron main process (indexer worker), so the query-embedding path is a
@@ -425,41 +403,6 @@ export function useMemorySearch(
 		},
 		[],
 	);
-
-	// Whether this query has any discriminative scene evidence at all: the
-	// fraction of segments whose cosine clears the SCENE RANKING'S OWN
-	// CUTOFF (the bar a hit must beat anyway) must stay small. A query that
-	// matches ~everything (gibberish / ultra-generic text embeds near the
-	// centroid, so every movie frame scores hot) has nothing specific to
-	// say about any video — its "best scenes" are noise, and the same long
-	// films (more shots = higher max over more draws) surface for every
-	// such query. Genuine queries clear the cutoff on a handful of
-	// segments (<10% of a movie library; <25% on a tiny fixture), while
-	// gibberish floods it (30-50%+). Shared by search() (files-mode
-	// upgrade + rescue stand down) and searchScenes (empty grid instead of
-	// a wall of identical films).
-	function hasDiscriminativeSceneEvidence(
-		scene: {
-			videos: Map<string, SceneSegment[]>;
-			rows: Float32Array[];
-			dim: number;
-		},
-		qVec: Float32Array,
-		cutoff: number,
-	): boolean {
-		let total = 0;
-		let above = 0;
-		for (const segments of scene.videos.values()) {
-			for (const seg of segments) {
-				const row = scene.rows[seg.off];
-				if (!row || row.length !== scene.dim) continue;
-				total++;
-				if (cosineSimilarity(qVec, row) >= cutoff) above++;
-			}
-		}
-		if (total === 0) return false;
-		return above / total <= SCENE_NOISE_FRACTION;
-	}
 
 	// Rescue candidates: enriched videos the file-level window culled whose
 	// BEST scene still clears `cutoff` — evidence the 20/50/80% sample
@@ -856,10 +799,7 @@ export function useMemorySearch(
 			// below the cutoff, a movie library's gibberish tail sits above
 			// it. Say "no scene matches" instead of walling the grid.
 			const aboveCutoff = candidates.filter((c) => c.score >= cutoff).length;
-			if (
-				scoredTotal >= SCENE_NOISE_MIN_SEGMENTS &&
-				aboveCutoff / scoredTotal > SCENE_NOISE_FRACTION
-			) {
+			if (exceedsSceneNoiseFraction(scoredTotal, aboveCutoff)) {
 				return [];
 			}
 

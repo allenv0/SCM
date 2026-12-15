@@ -303,22 +303,27 @@ async function runDeepTest(ctx) {
 			return seen;
 		})()
 	`);
+	// Budgets are generous for the default model (EmbeddingGemma-2 CPU
+	// embed ~5.8s/img locally, slower on CI runners): waitFor returns as
+	// soon as the condition holds, so a large cap costs nothing on a fast
+	// model but keeps a slow runner from expiring mid-drain (the 240s
+	// CLIP-era cap failed deep under Gemma on 2026-12-14).
 	await waitFor(
 		() => {
 			const b = ctx.binInfo(ctx.loadLibrary().modelId);
 			return b && b.rows >= expect;
 		},
-		120000,
+		600000,
 		"embed bins",
 	);
 	await waitFor(
 		() => ctx.getOcrState().queue === 0 && !ctx.getOcrState().inFlight,
-		240000,
+		900000,
 		"OCR queue drain",
 	);
 	await waitFor(
 		() => ctx.getEnrichQueue() === 0,
-		240000,
+		1800000,
 		"enrichment queue drain",
 	);
 	const seen = await trayPoll;
