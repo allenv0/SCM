@@ -455,14 +455,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # needs.<matrix-job>.result does not reliably aggregate leg failures
+      # (observed 2026-12-15: aggregator green with a failed + a cancelled
+      # leg), so read the shard conclusions back from the API instead.
       - name: Report shard results
         env:
-          SHARDED: ${{ needs.battery-gemma.result }}
-          SINGLE: ${{ needs.battery-gemma-single.result }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          echo "battery-gemma=$SHARDED battery-gemma-single=$SINGLE"
-          if [ "$SHARDED" = "failure" ] || [ "$SHARDED" = "cancelled" ] || [ "$SINGLE" = "failure" ] || [ "$SINGLE" = "cancelled" ]; then
+          CONCLUSIONS="$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?per_page=100" --paginate --jq '.jobs[] | select(.name | test("^gemma battery \\(")) | .conclusion' | sort | uniq -c)"
+          echo "gemma shard conclusions:"; echo "$CONCLUSIONS"
+          if echo "$CONCLUSIONS" | grep -qE '^[[:space:]]*[0-9]+ (failure|cancelled|timed_out)'; then
             echo "::error::a Gemma battery shard failed or was cancelled"
+            exit 1
+          fi
+          if ! echo "$CONCLUSIONS" | grep -qE 'success'; then
+            echo "::error::no Gemma battery shard succeeded"
             exit 1
           fi
           echo "all Gemma battery shards succeeded"
