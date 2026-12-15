@@ -258,8 +258,11 @@ assert.equal(videoIdFromFilename("no-id-here.mp4"), null);
 		"utf-8",
 	);
 	assert.ok(e2e.includes("runYoutubeTest"), "e2e driver missing");
+	// Suite steps moved to scripts/smoke-suites.sh in the Gemma-native
+	// battery redesign (smoke-all.sh now just calls run_suite_*); the
+	// wiring guard follows them there.
 	const battery = require("fs").readFileSync(
-		path.join(__dirname, "..", "scripts", "smoke-all.sh"),
+		path.join(__dirname, "..", "scripts", "smoke-suites.sh"),
 		"utf-8",
 	);
 	assert.ok(

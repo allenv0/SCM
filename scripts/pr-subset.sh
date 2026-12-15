@@ -11,86 +11,26 @@
 #   cto:    prune guard, bin quarantine, atomic saves, sandbox, CSP, rank perf
 #   reveal: source → library copy → null resolution (import + verify)
 #
-# Each suite gets its own scratch MEMORIES_DATA_DIR with the model cache and
-# OCR traineddata symlinked in (same convention as smoke-all.sh). A cold
-# model cache downloads once; the CI cache below makes later runs warm.
-# Fresh libraries are pinned to CLIP via ELECTRON_SMOKE_MODEL_ID (same
-# fixture pin as smoke-all.sh — the shipped Gemma default is covered by
-# the battery's indexer smoke + gemma-slice, not needed on every PR), and
-# each suite runs under a watchdog (SCM_SMOKE_SUITE_TIMEOUT_S, default
-# 900s, 0 disables) so one hang fails fast instead of eating the 40m job.
+# Plumbing (watchdog, fixture pin, scratch tracking, diagnostics) comes
+# from scripts/smoke-lib.sh — the same conventions as smoke-all.sh. Fresh
+# libraries are pinned to CLIP via ELECTRON_SMOKE_MODEL_ID (the shipped
+# Gemma default is covered by the battery's indexer smoke + gemma-slice
+# and the nightly Gemma-native battery, not needed on every PR), and each
+# suite runs under a watchdog (SCM_SMOKE_SUITE_TIMEOUT_S, default 900s,
+# 0 disables) so one hang fails fast instead of eating the 40m job. A
+# global budget (SCM_BATTERY_BUDGET_S, default 5400s) likewise stops
+# launches past the budget so the run always reaches its summary.
 set -u
+
+LOG=/tmp/scm-pr-subset.log
+: >"$LOG"
+SUITE_TIMEOUT_S="${SCM_SMOKE_SUITE_TIMEOUT_S:-900}"
+FAILED=0
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-
-MODELS="$HOME/Library/Application Support/scm/models"
-OCR_DATA="$HOME/Library/Application Support/scm/ocr-data"
-LOG=/tmp/scm-pr-subset.log
-: >"$LOG"
-
-SMOKE_PIN_MODEL="${SCM_SMOKE_PIN_MODEL:-clip-vit-l14-336}"
-SUITE_TIMEOUT_S="${SCM_SMOKE_SUITE_TIMEOUT_S:-900}"
-
-FAILED=0
-step() { echo ""; echo "=== $1 ===" | tee -a "$LOG"; }
-
-# Fresh temp data dir with the model cache + OCR traineddata symlinked in.
-setup_tmp() {
-	local prefix="$1"
-	local tmp
-	tmp="$(mktemp -d "/tmp/${prefix}-XXXX")"
-	ln -s "$MODELS" "$tmp/models" 2>/dev/null || true
-	mkdir -p "$tmp/ocr-data"
-	for f in "$OCR_DATA"/*.traineddata; do
-		[ -e "$f" ] || continue
-		ln -s "$f" "$tmp/ocr-data/"
-	done
-	echo "$tmp"
-}
-
-# Watchdog (same as smoke-all.sh): own process group, TERM then KILL on
-# timeout, exit 124; child's exit code otherwise. perl because macOS has
-# no timeout(1) guarantee.
-with_timeout() {
-	local secs="$1"
-	shift
-	if [ "$secs" = "0" ]; then
-		"$@"
-		return $?
-	fi
-	perl -e '
-		my ($secs, @cmd) = @ARGV;
-		my $pid = fork();
-		if (!defined $pid) { exit 127; }
-		if ($pid == 0) { setpgrp(0, 0); exec { $cmd[0] } @cmd; exit 127; }
-		local $SIG{ALRM} = sub { kill("TERM", -$pid); sleep 2; kill("KILL", -$pid); exit 124; };
-		alarm $secs;
-		waitpid($pid, 0);
-		my $st = $?;
-		exit(($st & 127) ? 128 + ($st & 127) : ($st >> 8));
-	' -- "$secs" "$@"
-}
-
-# One Electron launch: MEMORIES_DATA_DIR + whatever env flags are passed.
-# (Same bash-3.2 env-word workaround as smoke-all.sh.)
-electron_run() {
-	local tmp="$1"
-	shift
-	# Fixture model pin (see header): default to $SMOKE_PIN_MODEL unless the
-	# caller pins its own via ELECTRON_SMOKE_MODEL_ID=... in "$@".
-	local pin="$SMOKE_PIN_MODEL"
-	local kv
-	for kv in "$@"; do
-		case "$kv" in
-		ELECTRON_SMOKE_MODEL_ID=*) pin="${kv#ELECTRON_SMOKE_MODEL_ID=}" ;;
-		esac
-	done
-	with_timeout "$SUITE_TIMEOUT_S" env MEMORIES_DATA_DIR="$tmp" ELECTRON_SMOKE_MODEL_ID="$pin" "$@" "$ROOT/node_modules/.bin/electron" . >>"$LOG" 2>&1
-	local ok=$?
-	tail -6 "$LOG"
-	return $ok
-}
+# shellcheck source=scripts/smoke-lib.sh
+source scripts/smoke-lib.sh
 
 step "build: renderer bundle"
 bun run build >>"$LOG" 2>&1 || { tail -25 "$LOG"; FAILED=1; }
@@ -105,7 +45,7 @@ electron_run "$TMP_CTO" ELECTRON_SMOKE=1 ELECTRON_SMOKE_CTO=1 || { tail -25 "$LO
 
 step "electron: reveal-target resolution (source → copy → null)"
 TMP_REVEAL="$(setup_tmp scm-pr-reveal)"
-REVEAL_DIR="$(mktemp -d /tmp/scm-pr-reveal-src-XXXX)"
+REVEAL_DIR="$(new_dir scm-pr-reveal-src)"
 electron_run "$TMP_REVEAL" ELECTRON_SMOKE_REVEAL=import REVEAL_TEST_DIR="$REVEAL_DIR" || { tail -25 "$LOG"; FAILED=1; }
 mv "$REVEAL_DIR/source/fallback-test.jpg" "$REVEAL_DIR/source/moved-away.jpg"
 electron_run "$TMP_REVEAL" ELECTRON_SMOKE_REVEAL=verify REVEAL_TEST_DIR="$REVEAL_DIR" || { tail -25 "$LOG"; FAILED=1; }
@@ -134,7 +74,12 @@ fi
 echo "" | tee -a "$LOG"
 if [ "$FAILED" -eq 0 ]; then
 	echo "PR SUBSET PASSED — full log: $LOG" | tee -a "$LOG"
+	cleanup_scratch
 else
 	echo "PR SUBSET FAILED — full log: $LOG" | tee -a "$LOG"
+	BUNDLE="$(collect_diagnostics /tmp/scm-pr-subset-diagnostics.tgz)"
+	[ -n "$BUNDLE" ] && echo "diagnostics bundle: $BUNDLE" | tee -a "$LOG"
+	echo "scratch dirs kept for debugging:" | tee -a "$LOG"
+	cat "$TMP_LIST" | tee -a "$LOG"
 	exit 1
 fi

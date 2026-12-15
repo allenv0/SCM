@@ -13,11 +13,19 @@
 # via ELECTRON_SMOKE_MODEL_ID (store-honored for smoke launches only). The
 # shipped default is EmbeddingGemma-2 (~5.8s/img CPU vs CLIP's ~0.5s); with
 # every suite on Gemma the battery blew the 120m job cap on 2026-12-14. The
-# default path stays covered by the indexer smoke + the gemma-slice suite +
-# migrate's preload-all. Each suite also runs under a per-suite watchdog
-# (SCM_SMOKE_SUITE_TIMEOUT_S), and the log uploads below fire on cancella-
-# tion too — a job-cap kill previously skipped them (`if: failure()` is
-# false for cancelled jobs) and took the only full log with it.
+# default path stays covered on pushes by the indexer smoke + the gemma-
+# slice suite + migrate's preload-all. Each suite also runs under a
+# per-suite watchdog (SCM_SMOKE_SUITE_TIMEOUT_S), and the log uploads below
+# fire on cancellation too — a job-cap kill previously skipped them
+# (`if: failure()` is false for cancelled jobs) and took the only full log
+# with it.
+#
+# Gemma-native battery (battery-gemma job below): the same suites under the
+# shipped Gemma default, sharded across parallel macOS runners, on nightly
+# schedule / manual dispatch / `battery`-label PRs only — the CPU cost
+# (~150 macOS-minutes) is nightly-shaped, while pushes keep the fast
+# CLIP-pinned battery plus slice above. Dispatch with the `gemma_suite`
+# input to run one suite on demand (calibration/debugging).
 #
 # Environment risks (fix-forward, see log on red):
 # - Electron smoke opens real BrowserWindows. macOS runners have a WindowServer
@@ -41,6 +49,11 @@ on:
     # Nightly full battery, 06:00 UTC.
     - cron: "0 6 * * *"
   workflow_dispatch:
+    inputs:
+      gemma_suite:
+        description: "Run only this Gemma-battery suite (space-separated names, see scripts/smoke-suite.sh); empty = all shards"
+        required: false
+        default: ""
 
 concurrency:
   # Superseded pushes cancel their own gates; the battery never cancels —
@@ -244,7 +257,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: scm-pr-subset-log
-          path: /tmp/scm-pr-subset.log
+          path: |
+            /tmp/scm-pr-subset.log
+            /tmp/scm-pr-subset-diagnostics.tgz
           if-no-files-found: warn
           retention-days: 14
 
@@ -302,6 +317,152 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: scm-battery-log
-          path: /tmp/scm-battery.log
+          path: |
+            /tmp/scm-battery.log
+            /tmp/scm-battery-diagnostics.tgz
           if-no-files-found: warn
           retention-days: 14
+
+  # Gemma-native battery: same suites as the CLIP-pinned battery above but
+  # under the shipped EmbeddingGemma-2 default (ELECTRON_SMOKE_MODEL_ID),
+  # sharded across parallel macOS runners so wall clock stays ~longest
+  # shard. Nightly / manual / `battery`-label PRs only (see header cost
+  # note). Shard balance by measured Gemma durations (2026-12-14 logs);
+  # re-balance when a shard drifts past ~45m.
+  battery-gemma:
+    name: gemma battery (${{ matrix.shard }})
+    if: >-
+      inputs.gemma_suite == ''
+      && (github.event_name == 'schedule'
+      || github.event_name == 'workflow_dispatch'
+      || contains(github.event.pull_request.labels.*.name, 'battery'))
+    runs-on: macos-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: phase4
+            suites: phase4
+          - shard: deep
+            suites: deep
+          - shard: e2e
+            suites: e2e
+          - shard: migrate
+            suites: migrate
+          - shard: smalls-a
+            suites: "llms indexer gemma-slice reimport watched failcache renamededupe"
+          - shard: smalls-b
+            suites: "scenenoise youtube reveal cto grid"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Restore model cache
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Application Support/scm/models
+          key: ${{ runner.os }}-scm-models-${{ hashFiles('indexer/models.ts', 'bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-scm-models-
+
+      - name: Gemma suite(s)
+        env:
+          SMOKE_LOG: /tmp/scm-gemma-${{ matrix.shard }}.log
+          ELECTRON_SMOKE_MODEL_ID: embeddinggemma2-text-vision
+        run: bash scripts/smoke-suite.sh ${{ matrix.suites }}
+
+      - name: Upload shard log on failure
+        if: ${{ always() && (failure() || cancelled()) }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: scm-gemma-${{ matrix.shard }}-log
+          path: |
+            /tmp/scm-gemma-${{ matrix.shard }}.log
+            /tmp/scm-battery-diagnostics.tgz
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Single-suite Gemma dispatch (calibration/debugging): workflow_dispatch
+  # with the gemma_suite input runs just those suites on one runner.
+  battery-gemma-single:
+    name: gemma battery (single)
+    if: inputs.gemma_suite != ''
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Restore model cache
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Application Support/scm/models
+          key: ${{ runner.os }}-scm-models-${{ hashFiles('indexer/models.ts', 'bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-scm-models-
+
+      - name: Gemma suite(s)
+        env:
+          SMOKE_LOG: /tmp/scm-gemma-single.log
+          ELECTRON_SMOKE_MODEL_ID: embeddinggemma2-text-vision
+          SUITE: ${{ inputs.gemma_suite }}
+        # Unquoted $SUITE on purpose: space-separated suite names expand to
+        # separate args; smoke-suite.sh validates each name before running.
+        run: bash scripts/smoke-suite.sh $SUITE
+
+      - name: Upload shard log on failure
+        if: ${{ always() && (failure() || cancelled()) }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: scm-gemma-single-log
+          path: |
+            /tmp/scm-gemma-single.log
+            /tmp/scm-battery-diagnostics.tgz
+          if-no-files-found: warn
+          retention-days: 14
+
+  # One status for the whole Gemma battery (branch-protection friendly):
+  # succeeds iff at least one shard job ran and none failed/cancelled.
+  gemma-battery:
+    name: gemma battery
+    needs: [battery-gemma, battery-gemma-single]
+    if: ${{ always() && (needs.battery-gemma.result != 'skipped' || needs.battery-gemma-single.result != 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report shard results
+        env:
+          SHARDED: ${{ needs.battery-gemma.result }}
+          SINGLE: ${{ needs.battery-gemma-single.result }}
+        run: |
+          echo "battery-gemma=$SHARDED battery-gemma-single=$SINGLE"
+          if [ "$SHARDED" = "failure" ] || [ "$SHARDED" = "cancelled" ] || [ "$SINGLE" = "failure" ] || [ "$SINGLE" = "cancelled" ]; then
+            echo "::error::a Gemma battery shard failed or was cancelled"
+            exit 1
+          fi
+          echo "all Gemma battery shards succeeded"
